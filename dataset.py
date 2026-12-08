@@ -42,9 +42,14 @@ class Dataset:
                  numerical_features_transform='none', numerical_features_nan_imputation_strategy='most_frequent',
                  train_batch_size=1, eval_batch_size=None, eval_max_num_predictions_per_step=1_000_000_000,
                  device='cpu', nirvana=False, spatiotemporal_features_local_processed_memmap_name: str | None = None,
-                 disable_features_checkpointing: bool = True, use_edge_index=False):
+                 disable_features_checkpointing: bool = True, use_edge_index=False, use_spatiotemporal_history=False,
+                 sequence_time_order='newest-first'):
 
         DATA_ROOT = 'data'
+        self.use_spatiotemporal_history = use_spatiotemporal_history
+        if sequence_time_order not in ('oldest-first', 'newest-first'):
+            raise ValueError('Unknown sequence time order: ' + sequence_time_order)
+        self.sequence_time_order = sequence_time_order
         # torch.set_default_device(device)
 
         # NOTE this code can crash if the dataset doesn't have specified format
@@ -132,6 +137,23 @@ class Dataset:
             )
         )
 
+        if use_spatiotemporal_history and not skip_spatiotemporal_features and spatiotemporal_features.shape[2]:
+            missing_features, missing_names = [], []
+            for index, feature_name in enumerate(spatiotemporal_feature_names):
+                values = spatiotemporal_features[:, :, index]
+                missing = np.isnan(values)
+                if missing.any() or 'speed' in feature_name.lower():
+                    missing_features.append(missing.astype(np.float32)[:, :, None])
+                    missing_names.append(feature_name + '__missing')
+                    fallback = np.nanmean(values[train_slice])
+                    if not np.isfinite(fallback):
+                        raise ValueError(f'No observed training values for {feature_name}.')
+                    pd.DataFrame(values, copy=False).ffill(axis=0, inplace=True)
+                    values[np.isnan(values)] = fallback
+            if missing_features:
+                spatiotemporal_features = np.concatenate([spatiotemporal_features, *missing_features], axis=2)
+                spatiotemporal_feature_names += missing_names
+
         if use_deepwalk_node_embeddings or initialize_learnable_node_embeddings_with_deepwalk:
             if "deepwalk_node_embeddings" not in data:  # data can be wrapper with no .keys() method specified, but __contains__ is defined correctly for both cases and returns equivalent result
                 raise ValueError(
@@ -172,8 +194,11 @@ class Dataset:
             ]
         ]
 
-        with Pool(processes=3) as preprocessing_pool:
-            features_preprocessing_results = preprocessing_pool.starmap(self._transform_feature_group, _pool_arguments)
+        if use_spatiotemporal_history:
+            features_preprocessing_results = [self._transform_feature_group(*values) for values in _pool_arguments]
+        else:
+            with Pool(processes=3) as preprocessing_pool:
+                features_preprocessing_results = preprocessing_pool.starmap(self._transform_feature_group, _pool_arguments)
 
         features_groups_maybe_returned, feature_names_groups, numerical_features_masks_by_group = zip(*features_preprocessing_results)
 
@@ -323,6 +348,9 @@ class Dataset:
             # and because of this it will not be possible to load it into a torch tensor using torch.from_numpy.
             past_timestamp_shifts_for_features = past_timestamp_shifts_for_features[::-1].copy()
 
+        if provide_sequnce_inputs and sequence_time_order == 'oldest-first':
+            past_timestamp_shifts_for_features = past_timestamp_shifts_for_features[::-1].copy()
+
         # PREPARE INDEX SHIFTS FROM THE CURRENT TIMESTAMP TO FUTURE TARGETS THAT WILL BE PREDICTED
 
         if only_predict_at_end_of_horizon:
@@ -385,8 +413,13 @@ class Dataset:
 
         past_targets_features_dim = 1 if provide_sequnce_inputs else len(past_timestamp_shifts_for_features)
         past_targets_nan_mask_features_dim = past_targets_features_dim * add_nan_indicators_to_targets_for_features
+        if use_spatiotemporal_history and not provide_sequnce_inputs:
+            numerical_spatiotemporal_features_mask = np.tile(numerical_spatiotemporal_features_mask,
+                                                            len(past_timestamp_shifts_for_features))
+        dynamic_features_dim = (spatiotemporal_features.shape[2] * len(past_timestamp_shifts_for_features)
+                                if use_spatiotemporal_history and not provide_sequnce_inputs else spatiotemporal_features.shape[2])
         features_dim = (past_targets_features_dim + past_targets_nan_mask_features_dim +
-                        temporal_features.shape[2] + spatial_features.shape[2] + spatiotemporal_features.shape[2] +
+                        temporal_features.shape[2] + spatial_features.shape[2] + dynamic_features_dim +
                         deepwalk_embeddings.shape[2])
 
         past_targets_mask = np.zeros(features_dim, dtype=bool)
@@ -496,7 +529,11 @@ class Dataset:
             past_targets_nan_mask = torch.empty(self.num_nodes, 0, device=self.device)
 
         temporal_features = self.temporal_features[timestamp].to(self.device).expand(self.num_nodes, -1)
-        spatiotemporal_features = self.spatiotemporal_features[timestamp].to(self.device)
+        if self.use_spatiotemporal_history:
+            spatiotemporal_features = self.spatiotemporal_features[past_timestamps].to(self.device)\
+                .transpose(0, 1).reshape(self.num_nodes, -1)
+        else:
+            spatiotemporal_features = self.spatiotemporal_features[timestamp].to(self.device)
         spatial_features = self.spatial_features.to(self.device).squeeze(0)
         deepwalk_embeddings = self.deepwalk_embeddings.to(self.device).squeeze(0)
 
@@ -581,8 +618,12 @@ class Dataset:
 
         temporal_features = self.temporal_features[timestamps_batch].to(self.device).squeeze(1)\
             .repeat_interleave(repeats=self.num_nodes, dim=0)
-        spatiotemporal_features = self.spatiotemporal_features[timestamps_batch].to(self.device, non_blocking=True)\
-            .flatten(start_dim=0, end_dim=1)
+        if self.use_spatiotemporal_history:
+            spatiotemporal_features = self.spatiotemporal_features[past_timestamps].to(self.device, non_blocking=True)\
+                .transpose(1, 2).reshape(batch_size * self.num_nodes, -1)
+        else:
+            spatiotemporal_features = self.spatiotemporal_features[timestamps_batch].to(self.device, non_blocking=True)\
+                .flatten(start_dim=0, end_dim=1)
 
         if batch_size == self.train_batch_size:
             spatial_features = self.spatial_features_batched_train.squeeze(0)
@@ -879,7 +920,13 @@ class Dataset:
             targets_for_features_transform.fit(targets[train_slice].reshape(-1, 1))
 
             # Impute NaNs in targets.
-            if targets_for_features_nan_imputation_strategy == 'prev':
+            if targets_for_features_nan_imputation_strategy == 'prev' and self.use_spatiotemporal_history:
+                fallback = np.nanmean(targets[train_slice])
+                if not np.isfinite(fallback):
+                    raise ValueError('No observed training targets.')
+                pd.DataFrame(targets, copy=False).ffill(axis=0, inplace=True)
+                targets[np.isnan(targets)] = fallback
+            elif targets_for_features_nan_imputation_strategy == 'prev':
                 if targets_nan_mask.all(axis=0).any():
                     # Before imputing any other targets, let's handle the nodes in the dataset for which no targets are
                     # available at all. We may not want to remove such nodes because their position in the graph and their
@@ -991,6 +1038,8 @@ class Dataset:
                 spatiotemporal_feature_names = data['spatiotemporal_node_feature_names'].tolist()
                 if spatiotemporal_features_local_processed_memmap_name is None:
                     spatiotemporal_features = data['spatiotemporal_node_features'].astype(np.float32)
+                    if spatiotemporal_features.ndim == 2 and len(spatiotemporal_feature_names) == 1:
+                        spatiotemporal_features = spatiotemporal_features[:, :, None]
                     skip_spatiotemporal_features = False
                     
                 else:

@@ -154,7 +154,7 @@ def create_time_based_features(unix_timestamps, time_based_features_types, time_
     if not time_based_features_types or not time_based_features_periods:
         return (
             np.empty((len(unix_timestamps), 1, 0), dtype=np.float32), [],
-            np.empty((len(unix_timestamps), 1, 0), dtype=np.float32), []
+            np.empty(0, dtype=bool)
         )
 
     timestamps = pd.to_datetime(unix_timestamps, origin='unix', unit='s')
@@ -194,6 +194,8 @@ def create_time_based_features(unix_timestamps, time_based_features_types, time_
             time_based_features.append(cur_period_sin_cos_time_based_features)
             time_based_feature_names += cur_period_sin_cos_time_based_feature_names
 
+    if not time_based_features:
+        return np.empty((len(unix_timestamps), 1, 0), dtype=np.float32), [], np.empty(0, dtype=bool)
     time_based_features = np.concatenate(time_based_features, axis=1)
 
     time_based_features = np.expand_dims(time_based_features, axis=1)

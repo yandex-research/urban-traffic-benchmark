@@ -1,0 +1,98 @@
+{
+  "defaults": {
+    "metric": "MAE",
+    "prediction_horizon": 12,
+    "direct_lookback_num_steps": 48,
+    "drop_early_train_timestamps": "direct",
+    "targets_for_loss_transform": "standard-scaler",
+    "targets_for_features_transform": "standard-scaler",
+    "targets_for_features_nan_imputation_strategy": "prev",
+    "add_nan_indicators_to_targets_for_features": true,
+    "use_spatiotemporal_history": true,
+    "sequence_time_order": "newest-first",
+    "use_learnable_node_embeddings": true,
+    "learnable_node_embeddings_dim": 128,
+    "numerical_features_transform": "standard-scaler",
+    "normalization": "LayerNorm",
+    "num_residual_blocks": 4,
+    "num_spatiotemporal_blocks": 2,
+    "num_temporal_blocks": 2,
+    "num_spatial_blocks": 2,
+    "temporal_kernel_size": 2,
+    "temporal_dilation": 2,
+    "spatial_kernel_size": 2,
+    "dropout": 0,
+    "weight_decay": 0,
+    "train_batch_size": 1,
+    "num_accumulation_steps": 30,
+    "eval_batch_size": 1,
+    "eval_every": 30000,
+    "eval_max_num_predictions_per_step": 10000000,
+    "validation_interval_seconds": 3600,
+    "num_epochs": 0,
+    "time_budget_hours": 12,
+    "num_runs": 3,
+    "seed": 1,
+    "time_based_features_types": ["one-hot", "sin-cos"],
+    "time_based_features_periods": ["auto"],
+    "disable_features_checkpointing": true
+  },
+  "search_space": {
+    "lr": [0.0003, 0.001, 0.003, 0.01],
+    "hidden_dim": [64, 128, 256]
+  },
+  "presets": {
+    "Linear": {
+      "source": "Fixed baseline parameters; no hyperparameter search.",
+      "tune": false,
+      "parameters": {
+        "model_class": "LinearModel",
+        "use_learnable_node_embeddings": false,
+        "lr": 0.0003,
+        "train_batch_size": 30,
+        "num_accumulation_steps": 1,
+        "eval_batch_size": 10
+      }
+    },
+    "DCRNN": {
+      "source": "Selected hyperparameter configurations in the paper.",
+      "parameters": {"model_class": "BaselineModel", "baseline_name": "DCRNN"},
+      "selected": {
+        "m": {"lr": 0.003, "hidden_dim": 64},
+        "l": {"lr": 0.003, "hidden_dim": 64}
+      }
+    },
+    "GRUGCN": {
+      "source": "Selected hyperparameter configurations in the paper.",
+      "parameters": {"model_class": "BaselineModel", "baseline_name": "GRUGCN"},
+      "selected": {
+        "m": {"lr": 0.003, "hidden_dim": 256},
+        "l": {"lr": 0.003, "hidden_dim": 64}
+      }
+    },
+    "STGCN": {
+      "source": "Selected hyperparameter configurations in the paper; L is reported as OOM.",
+      "parameters": {"model_class": "BaselineModel", "baseline_name": "STGCN"},
+      "selected": {
+        "m": {"lr": 0.003, "hidden_dim": 64},
+        "l": null
+      }
+    },
+    "GWN": {
+      "source": "Selected hyperparameter configurations in the paper.",
+      "parameters": {"model_class": "BaselineModel", "baseline_name": "GWN"},
+      "selected": {
+        "m": {"lr": 0.003, "hidden_dim": 64},
+        "l": {"lr": 0.003, "hidden_dim": 64}
+      }
+    },
+    "SVR-GNN": {
+      "source": "Selected hyperparameter configurations in the paper.",
+      "parameters": {"model_class": "SingleInputGNN", "neighborhood_aggregation": "MeanAggr"},
+      "selected": {
+        "m": {"lr": 0.001, "hidden_dim": 256, "train_batch_size": 30, "num_accumulation_steps": 1, "eval_batch_size": 10},
+        "l": {"lr": 0.001, "hidden_dim": 256, "train_batch_size": 10, "num_accumulation_steps": 3, "eval_batch_size": 10}
+      }
+    }
+  }
+}

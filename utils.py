@@ -31,7 +31,13 @@ class Logger:
 
 
         if start_from_scratch:
-            self.save_dir = self.get_save_dir(base_dir=args.save_dir, dataset_name=dataset_name, experiment_name=args.name)
+            if getattr(args, 'output_dir', None):
+                self.save_dir = args.output_dir
+                os.makedirs(self.save_dir, exist_ok=True)
+                if os.path.exists(os.path.join(self.save_dir, 'args.yaml')):
+                    raise FileExistsError(f'Experiment already exists: {self.save_dir}')
+            else:
+                self.save_dir = self.get_save_dir(base_dir=args.save_dir, dataset_name=dataset_name, experiment_name=args.name)
 
             print(f'Results will be saved to {self.save_dir}.')
             with open(os.path.join(self.save_dir, 'args.yaml'), 'w') as file:
@@ -65,7 +71,8 @@ class Logger:
         self.elapsed_time += time_spent_after_last_elapse
         self._start_time = perf_counter()
 
-        self.max_memory_allocated = max(self.max_memory_allocated, torch.cuda.max_memory_allocated())
+        if torch.cuda.is_available():
+            self.max_memory_allocated = max(self.max_memory_allocated, torch.cuda.max_memory_allocated())
 
     def get_parameters_for_checkpoint(self) -> dict[str, tp.Any]:
         self._update_timer_and_torch_monitor()
@@ -254,6 +261,7 @@ class StateHandler:
         self.epochs_finished: int = 0
         self.steps_after_run_start: int = 0
         self.optimizer_steps_done: int = 0
+        self.run_elapsed_seconds: float = 0.0
         self.loss: float = 0.0
 
         self.model: torch.nn.Module = ...
@@ -302,10 +310,10 @@ class StateHandler:
             del self._grad_scaler_state
 
     def step(self) -> None:
-        pass
+        self.steps_after_run_start += 1
     
     def finish_epoch(self) -> None:
-        pass
+        self.epochs_finished += 1
 
     def finish_run(self) -> None:
         del self.model
@@ -315,6 +323,8 @@ class StateHandler:
         self.model = ...
         self.optimizer = ...
         self.grad_scaler = ...
+        self.steps_after_run_start = self.epochs_finished = self.optimizer_steps_done = 0
+        self.run_elapsed_seconds = 0.0
 
     def save_checkpoint(self, finish_run: bool = False) -> None:
         pass
@@ -352,13 +362,14 @@ class NirvanaStateHandler(StateHandler):
             # if path exists, thus logger state always nonempty
             state_dict: dict[str, TorchStateDict | dict[str, tp.Any] | int | float | torch.Tensor] = torch.load(self.checkpoint_file_path, weights_only=True)
             self._logger_state = state_dict["logger_state"]
-            self._model_state = state_dict["model_state"]
+            self._model_state = state_dict["model_state"] if state_dict["optimizer_state"] is not None else None
             self._optimizer_state = state_dict["optimizer_state"]
             self._grad_scaler_state = state_dict["scaler_state"]
 
             self.steps_after_run_start = state_dict["steps_after_run_start"]
             self.epochs_finished = state_dict["epochs_finished"]
             self.optimizer_steps_done = state_dict["optimizer_steps_done"]
+            self.run_elapsed_seconds = state_dict.get("run_elapsed_seconds", 0.0)
             self.loss = state_dict["loss"]
             self.num_runs_completed = state_dict["runs_completed"]
 
@@ -376,6 +387,7 @@ class NirvanaStateHandler(StateHandler):
                 optimizer_state=None,
                 scaler_state=None,
                 runs_completed=self.num_runs_completed,
+                run_elapsed_seconds=0.0,
             )
         else:
             overall_state_dict = dict(
@@ -388,6 +400,7 @@ class NirvanaStateHandler(StateHandler):
                 optimizer_state=self.current_run_optimizer_state_dict,
                 scaler_state=self.current_run_scaler_state,
                 runs_completed=self.num_runs_completed,
+                run_elapsed_seconds=self.run_elapsed_seconds,
             )
 
 
@@ -406,7 +419,7 @@ class NirvanaStateHandler(StateHandler):
     def finish_run(self) -> None:
         self.num_runs_completed += 1
         self.save_checkpoint(finish_run=True)
-        super().finish_run(predictions_targets_dict)
+        super().finish_run()
 
 
 class DummyHandler(StateHandler):

@@ -1,12 +1,21 @@
-ipython
-jupyter
-ipywidgets
+# Linux x86_64, Python 3.11, CUDA 12.4
+--extra-index-url https://download.pytorch.org/whl/cu124
+--find-links https://data.dgl.ai/wheels/torch-2.4/cu124/repo.html
+--find-links https://data.pyg.org/whl/torch-2.4.0+cu124.html
+
+torch==2.4.0+cu124
+dgl==2.4.0+cu124
+torch-geometric==2.6.1
+torch-scatter==2.1.2+pt24cu124
+torch-sparse==0.6.18+pt24cu124
+torchdata==0.8.0
+torch-spatiotemporal==0.9.5
+numpy==1.26.4
+pandas==2.0.3
+scikit-learn==1.5.2
+scipy==1.13.1
+joblib==1.6.0
+tqdm==4.70.1
+pyyaml==6.0.4
 einops==0.8.0
-tqdm
-PyYAML
-numpy==1.26
-pandas==2.0.1
-scikit-learn
-scipy
-torch-spatiotemporal
-torchdiffeq
+torchdiffeq==0.2.5
